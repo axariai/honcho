@@ -38,6 +38,7 @@ from src.telemetry import (
     shutdown_telemetry,
 )
 from src.telemetry.logging import get_route_template
+from src.telemetry.netra import init_netra
 from src.telemetry.sentry import initialize_sentry
 
 
@@ -100,6 +101,10 @@ if SENTRY_ENABLED:
         ],
     )
 
+# Netra LLM observability setup. Must run before the instrumented provider
+# SDKs (Anthropic/OpenAI/Google GenAI) are used for best coverage.
+init_netra(app_name="honcho-api")
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
@@ -109,6 +114,12 @@ async def lifespan(_: FastAPI):
     # Expose DB connection-pool stats for this API instance (no-op if metrics off)
     register_db_pool_collector("api")
     register_db_query_instrumentation("api")
+
+    # region ai
+    # Zero-init bounded-label counters so a missing series signals a broken scrape,
+    # not "no events" — see initialize_bounded_metrics. No-op if metrics off.
+    # endregion
+    prometheus_metrics.initialize_bounded_metrics(instance_type="api")
 
     # Validate embedding schema before serving any traffic. Fails closed: if
     # the configured EMBEDDING_VECTOR_DIMENSIONS does not match the physical

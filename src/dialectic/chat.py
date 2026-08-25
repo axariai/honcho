@@ -8,12 +8,15 @@ using the DialecticAgent.
 import logging
 from collections.abc import AsyncIterator
 
+from netra import Netra
+from netra.decorators import workflow
 from pydantic import BaseModel
 
 from src import crud, models
 from src.config import ReasoningLevel
 from src.dependencies import tracked_db
 from src.dialectic.core import DialecticAgent
+from src.dialectic.workspace import WorkspaceDialecticAgent
 from src.exceptions import ValidationException
 from src.utils.config_helpers import get_configuration
 from src.utils.scopes import is_scope_peer
@@ -45,6 +48,7 @@ def _reject_scope_observed(peer: models.Peer) -> None:
         )
 
 
+@workflow(name="dialectic_chat")
 async def agentic_chat(
     workspace_name: str,
     session_name: str | None,
@@ -72,6 +76,10 @@ async def agentic_chat(
     Returns:
         The synthesized answer string
     """
+    Netra.set_user_id(workspace_name)
+    if session_name:
+        Netra.set_session_id(session_name)
+
     # Short-lived DB session for validation + config
     async with tracked_db("dialectic.preflight", read_only=True) as db:
         observer_peer = await crud.get_peer(db, workspace_name, observer)
@@ -125,6 +133,7 @@ async def agentic_chat(
     return await agent.answer(query, response_model=response_model)
 
 
+@workflow(name="dialectic_chat_stream")
 async def agentic_chat_stream(
     workspace_name: str,
     session_name: str | None,
@@ -153,6 +162,10 @@ async def agentic_chat_stream(
     Yields:
         Chunks of the response text as they are generated
     """
+    Netra.set_user_id(workspace_name)
+    if session_name:
+        Netra.set_session_id(session_name)
+
     # Short-lived DB session for validation + config
     async with tracked_db("dialectic.preflight", read_only=True) as db:
         observer_peer = await crud.get_peer(db, workspace_name, observer)
@@ -203,5 +216,63 @@ async def agentic_chat_stream(
         session_allowlist=session_allowlist,
     )
 
+    async for chunk in agent.answer_stream(query, response_model=response_model):
+        yield chunk
+
+
+async def workspace_chat(
+    workspace_name: str,
+    session_name: str | None,
+    query: str,
+    reasoning_level: ReasoningLevel = "low",
+    response_model: type[BaseModel] | None = None,
+    session_allowlist: list[str] | None = None,
+) -> str:
+    """Answer a query across all peers in a workspace."""
+    async with tracked_db("dialectic.workspace_preflight", read_only=True) as db:
+        await crud.get_workspace(db, workspace_name=workspace_name)
+        session = None
+        if session_name:
+            session = await crud.get_session(
+                db, workspace_name=workspace_name, session_name=session_name
+            )
+        session_id = session.id if session else None
+    # DB session closed -- agent runs without holding a connection
+
+    agent = WorkspaceDialecticAgent(
+        workspace_name=workspace_name,
+        session_name=session_name,
+        session_id=session_id,
+        reasoning_level=reasoning_level,
+        session_allowlist=session_allowlist,
+    )
+    return await agent.answer(query, response_model=response_model)
+
+
+async def workspace_chat_stream(
+    workspace_name: str,
+    session_name: str | None,
+    query: str,
+    reasoning_level: ReasoningLevel = "low",
+    response_model: type[BaseModel] | None = None,
+    session_allowlist: list[str] | None = None,
+) -> AsyncIterator[str]:
+    """Streaming variant of :func:`workspace_chat`."""
+    async with tracked_db("dialectic.workspace_preflight", read_only=True) as db:
+        await crud.get_workspace(db, workspace_name=workspace_name)
+        session = None
+        if session_name:
+            session = await crud.get_session(
+                db, workspace_name=workspace_name, session_name=session_name
+            )
+        session_id = session.id if session else None
+
+    agent = WorkspaceDialecticAgent(
+        workspace_name=workspace_name,
+        session_name=session_name,
+        session_id=session_id,
+        reasoning_level=reasoning_level,
+        session_allowlist=session_allowlist,
+    )
     async for chunk in agent.answer_stream(query, response_model=response_model):
         yield chunk

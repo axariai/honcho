@@ -10,13 +10,19 @@ from src.db import engine, register_db_query_instrumentation
 from src.startup import validate_embedding_schema
 from src.telemetry import (
     initialize_telemetry_async,
+    prometheus_metrics,
     register_db_pool_collector,
     shutdown_telemetry,
 )
+from src.telemetry.netra import init_netra
 
 from .queue_manager import main
 
 logger = logging.getLogger(__name__)
+
+# Netra LLM observability setup. Must run before the instrumented provider
+# SDKs (Anthropic/OpenAI/Google GenAI) are used for best coverage.
+init_netra(app_name="honcho-deriver")
 
 
 def start_metrics_server() -> None:
@@ -25,6 +31,12 @@ def start_metrics_server() -> None:
     # Expose DB connection-pool stats for this deriver instance.
     register_db_pool_collector("deriver")
     register_db_query_instrumentation("deriver")
+
+    # region ai
+    # Zero-init bounded-label counters so a missing series signals a broken scrape,
+    # not "no events" — see initialize_bounded_metrics. No-op if metrics off.
+    # endregion
+    prometheus_metrics.initialize_bounded_metrics(instance_type="deriver")
     logger.info("Prometheus metrics server started on port 9090")
 
 
